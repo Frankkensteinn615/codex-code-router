@@ -22,7 +22,7 @@ const DEFAULT_UPDATE_REPO: &str = "https://github.com/dpearson2699/codex-code-ro
 const UPDATE_USER_AGENT: &str = concat!("codex-code-router/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug, Parser)]
-#[command(about = "Local Codex -> GitHub Copilot Responses API adapter")]
+#[command(about = "Local Codex -> GitHub Copilot Responses and Chat Completions adapter")]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,

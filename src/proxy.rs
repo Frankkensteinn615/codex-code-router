@@ -63,6 +63,7 @@ pub fn app(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/v1/models", get(models))
         .route("/v1/responses", post(responses))
+        .route("/v1/chat/completions", post(chat_completions))
         .fallback(not_found)
         .layer(request_body_limit_layer(request_body_limit_bytes))
         .with_state(state)
@@ -81,11 +82,13 @@ pub async fn serve(config: AppConfig) -> anyhow::Result<()> {
     let addr = listener.local_addr()?;
     let config_summary = config.safe_summary();
     let upstream = redact_url(&config.upstream_responses_url);
+    let upstream_chat = redact_url(&config.upstream_chat_completions_url);
     let state = AppState::new(config)?;
 
     info!(
         %addr,
         upstream_responses_url = %upstream,
+        upstream_chat_completions_url = %upstream_chat,
         config = ?config_summary,
         "codex-code-router listening"
     );
@@ -142,6 +145,7 @@ async fn health(State(state): State<AppState>) -> Response {
             "ok": true,
             "service": "codex-code-router",
             "upstreamResponsesUrl": &state.config.upstream_responses_url,
+            "upstreamChatCompletionsUrl": &state.config.upstream_chat_completions_url,
             "upstreamModelsUrl": &state.config.upstream_models_url,
         }),
     )
@@ -173,12 +177,29 @@ async fn responses(State(state): State<AppState>, headers: HeaderMap, body: Byte
     .await
 }
 
+async fn chat_completions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    forward(
+        state,
+        Method::POST,
+        Target::ChatCompletions,
+        headers,
+        Some(body),
+        "application/json",
+        true,
+    )
+    .await
+}
+
 async fn not_found() -> Response {
     json_response(
         StatusCode::NOT_FOUND,
         json!({
             "error": "not_found",
-            "message": "Supported endpoints: GET /health, GET /v1/models, POST /v1/responses."
+            "message": "Supported endpoints: GET /health, GET /v1/models, POST /v1/responses, POST /v1/chat/completions."
         }),
     )
 }
@@ -1023,6 +1044,7 @@ fn auth_error_class(error: &AuthError) -> &'static str {
 enum Target {
     Models,
     Responses,
+    ChatCompletions,
 }
 
 impl Target {
@@ -1030,6 +1052,7 @@ impl Target {
         match self {
             Self::Models => "Models",
             Self::Responses => "Responses",
+            Self::ChatCompletions => "ChatCompletions",
         }
     }
 
@@ -1037,6 +1060,7 @@ impl Target {
         match self {
             Self::Models => &config.upstream_models_url,
             Self::Responses => &config.upstream_responses_url,
+            Self::ChatCompletions => &config.upstream_chat_completions_url,
         }
     }
 }

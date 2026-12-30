@@ -7,6 +7,7 @@ use std::time::Duration;
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 60001;
 pub const DEFAULT_RESPONSES_URL: &str = "https://api.githubcopilot.com/responses";
+pub const DEFAULT_CHAT_COMPLETIONS_URL: &str = "https://api.githubcopilot.com/chat/completions";
 pub const DEFAULT_MODELS_URL: &str = "https://api.githubcopilot.com/models";
 pub const DEFAULT_COPILOT_TOKEN_URL: &str = "https://api.github.com/copilot_internal/v2/token";
 pub const DEFAULT_GITHUB_DEVICE_CODE_URL: &str = "https://github.com/login/device/code";
@@ -53,6 +54,7 @@ pub struct AppConfig {
     pub host: String,
     pub port: u16,
     pub upstream_responses_url: String,
+    pub upstream_chat_completions_url: String,
     pub upstream_models_url: String,
     pub request_timeout: Duration,
     pub request_body_limit_bytes: Option<usize>,
@@ -102,6 +104,7 @@ pub struct RawLogConfig {
 pub struct AppConfigSummary {
     pub endpoint: String,
     pub upstream_responses_url: String,
+    pub upstream_chat_completions_url: String,
     pub upstream_models_url: String,
     pub request_timeout_ms: u128,
     pub request_body_limit_bytes: Option<usize>,
@@ -138,6 +141,10 @@ impl AppConfig {
             host: read_string("HOST", DEFAULT_HOST),
             port: read_u16("PORT", DEFAULT_PORT),
             upstream_responses_url: read_string("COPILOT_RESPONSES_URL", DEFAULT_RESPONSES_URL),
+            upstream_chat_completions_url: read_string(
+                "COPILOT_CHAT_COMPLETIONS_URL",
+                DEFAULT_CHAT_COMPLETIONS_URL,
+            ),
             upstream_models_url: read_string("COPILOT_MODELS_URL", DEFAULT_MODELS_URL),
             request_timeout: read_duration_ms("REQUEST_TIMEOUT_MS", 300_000),
             request_body_limit_bytes: read_request_body_limit_bytes(),
@@ -196,6 +203,7 @@ impl AppConfig {
         AppConfigSummary {
             endpoint: format!("http://{}:{}", self.host, self.port),
             upstream_responses_url: redact_url(&self.upstream_responses_url),
+            upstream_chat_completions_url: redact_url(&self.upstream_chat_completions_url),
             upstream_models_url: redact_url(&self.upstream_models_url),
             request_timeout_ms: self.request_timeout.as_millis(),
             request_body_limit_bytes: self.request_body_limit_bytes,
@@ -416,6 +424,8 @@ mod tests {
             host: "127.0.0.1".to_owned(),
             port: 60001,
             upstream_responses_url: "https://api.example.test/responses?token=secret".to_owned(),
+            upstream_chat_completions_url: "https://api.example.test/chat/completions?secret=value"
+                .to_owned(),
             upstream_models_url: "https://api.example.test/models?secret=value".to_owned(),
             request_timeout: Duration::from_secs(30),
             request_body_limit_bytes: DEFAULT_REQUEST_BODY_LIMIT_BYTES,
@@ -452,6 +462,7 @@ mod tests {
         let summary = format!("{:?}", config.safe_summary());
 
         assert!(summary.contains("https://api.example.test/responses"));
+        assert!(summary.contains("https://api.example.test/chat/completions"));
         assert!(summary.contains("https://api.example.test/models"));
         assert!(!summary.contains("secret-token"));
         assert!(!summary.contains("token=secret"));

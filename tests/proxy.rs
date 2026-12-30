@@ -56,10 +56,12 @@ async fn spawn_router(router: Router) -> TestServer {
 }
 
 fn test_config(models_url: String, responses_url: String) -> AppConfig {
+    let upstream_chat_completions_url = responses_url.replace("/responses", "/chat/completions");
     AppConfig {
         host: "127.0.0.1".to_owned(),
         port: 0,
         upstream_responses_url: responses_url,
+        upstream_chat_completions_url,
         upstream_models_url: models_url,
         request_timeout: Duration::from_secs(30),
         request_body_limit_bytes: DEFAULT_REQUEST_BODY_LIMIT_BYTES,
@@ -316,6 +318,90 @@ event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n";
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].body, request_body);
     assert_eq!(requests[0].headers.get("accept").unwrap(), "*/*");
+}
+
+#[tokio::test]
+async fn chat_completions_proxy_streams_gemini_sse_bytes_and_body_unchanged() {
+    let recorded = Arc::new(Mutex::new(Vec::<RecordedRequest>::new()));
+    let upstream_sse = "data: {\"id\":\"chatcmpl-test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"}}]}\n\ndata: [DONE]\n\n";
+
+    let mock = spawn_router({
+        let recorded = recorded.clone();
+        let upstream_sse = upstream_sse.to_owned();
+        Router::new().route(
+            "/chat/completions",
+            post(move |headers: HeaderMap, body: Bytes| {
+                let recorded = recorded.clone();
+                let upstream_sse = upstream_sse.clone();
+                async move {
+                    recorded.lock().unwrap().push(RecordedRequest {
+                        headers,
+                        body: body.to_vec(),
+                    });
+                    let chunks = stream::iter([
+                        Ok::<Bytes, std::convert::Infallible>(Bytes::from(
+                            upstream_sse[..32].to_owned(),
+                        )),
+                        Ok::<Bytes, std::convert::Infallible>(Bytes::from(
+                            upstream_sse[32..].to_owned(),
+                        )),
+                    ]);
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from_stream(chunks))
+                        .unwrap()
+                }
+            }),
+        )
+    })
+    .await;
+
+    let config = test_config(mock.url("/models"), mock.url("/responses"));
+    let server = spawn_app(config).await;
+    let request_body = br#"{"model":"gemini-4-neon","stream":true,"messages":[{"role":"user","content":"hello"}],"reasoning_effort":"high","max_tokens":4096,"unknown_field":"keep-me"}"#;
+
+    let response = reqwest::Client::new()
+        .post(server.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("accept", "text/event-stream")
+        .body(request_body.as_slice().to_vec())
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let body = response.bytes().await.unwrap();
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(content_type.starts_with("text/event-stream"));
+    assert_eq!(body.as_ref(), upstream_sse.as_bytes());
+
+    let requests = recorded.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].body, request_body);
+    let headers = &requests[0].headers;
+    assert_eq!(
+        headers.get("authorization").unwrap(),
+        "Bearer service-owned-token"
+    );
+    assert_eq!(
+        headers.get("copilot-integration-id").unwrap(),
+        "vscode-chat"
+    );
+    assert_eq!(
+        headers.get("editor-plugin-version").unwrap(),
+        "copilot-chat/test-chat"
+    );
+    assert_eq!(headers.get("x-initiator").unwrap(), "agent");
+    assert_eq!(headers.get("accept").unwrap(), "text/event-stream");
+    assert_eq!(headers.get("content-type").unwrap(), "application/json");
 }
 
 #[tokio::test]
@@ -1303,9 +1389,7 @@ async fn unsupported_routes_return_not_found() {
     );
     let server = spawn_app(config).await;
 
-    let response = reqwest::get(server.url("/v1/chat/completions"))
-        .await
-        .unwrap();
+    let response = reqwest::get(server.url("/v1/messages")).await.unwrap();
     let status = response.status();
     let body = response.text().await.unwrap();
 

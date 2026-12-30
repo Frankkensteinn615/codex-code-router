@@ -1,6 +1,6 @@
 # Agent instructions for `codex-code-router`
 
-This repo is a small, deliberately thin Rust adapter for using Codex CLI with GitHub Copilot's Responses API endpoint.
+This repo is a small, deliberately thin Rust adapter for using Codex CLI with GitHub Copilot's Responses API endpoint, plus a raw Chat Completions relay for chat-only Copilot models.
 
 ## Read first
 
@@ -12,7 +12,7 @@ Before changing code, read the public project guidance:
 ## Core doctrine
 
 - **Provider adapter, not transformer.** Treat GitHub Copilot like an OpenAI-compatible cloud provider with different auth, headers, and endpoint conventions.
-- **Responses-only.** Do not add Chat Completions, Anthropic Messages, or Anthropic SSE conversion paths.
+- **Responses for Codex; raw Chat Completions relay for chat-only models.** The only non-Responses surface is a byte-for-byte `POST /v1/chat/completions` passthrough for models that only support `/chat/completions` (for example `gemini-4-neon`). Do not add Responses-to-Chat translation, Anthropic Messages, Gemini `generateContent`, or any SSE conversion paths.
 - **Codex-native request shape.** Let Codex own request bodies, tool schemas, reasoning settings, history, compaction behavior, and SSE parsing.
 - **Stream bytes through.** The proxy should forward request bodies and response streams with as little interpretation as possible.
 - **No proactive tool rewriting or truncation.** Only add targeted compatibility fixes after a concrete Copilot error proves they are required.
@@ -22,7 +22,7 @@ Before changing code, read the public project guidance:
 ## Hard constraints
 
 - Do **not** recreate a transformer architecture.
-- Do **not** add Chat Completions, Anthropic Messages, or Anthropic SSE bridges.
+- Do **not** add Responses-to-Chat translation, Anthropic Messages, Gemini `generateContent`, or Anthropic/Gemini SSE bridges. The `/v1/chat/completions` endpoint is a raw passthrough only and must not rewrite request or response bodies.
 - Do **not** rewrite, truncate, summarize, or reshape tool calls by default.
 - Do **not** parse request bodies unless a specific, tested Copilot compatibility fix requires it.
 - Do **not** parse response-message text to detect rate limits; use HTTP `429` and headers only.
@@ -36,6 +36,7 @@ Before changing code, read the public project guidance:
 - Codex uses `base_url = "http://127.0.0.1:60001/v1"` and `supports_websockets = false`.
 - The adapter maps local `GET /v1/models` to Copilot's upstream `/models` endpoint.
 - The adapter maps local `POST /v1/responses` to Copilot's upstream `/responses` endpoint.
+- The adapter maps local `POST /v1/chat/completions` to Copilot's upstream `/chat/completions` endpoint, forwarding the body unchanged, for chat-only models such as Gemini.
 - The adapter injects Copilot/VS Code-style provider headers.
 - The adapter can own upstream Copilot auth from `COPILOT_BEARER_TOKEN` or `~/.copilot-tokens.json`.
 - The adapter can refresh expired Copilot token-file values from a saved `githubToken` and can create that token file through interactive GitHub OAuth device login.
@@ -47,7 +48,7 @@ Before changing code, read the public project guidance:
 ## Implementation direction
 
 - Rust is canonical.
-- Preserve the external contract: `GET /health`, `GET /v1/models`, `POST /v1/responses`.
+- Preserve the external contract: `GET /health`, `GET /v1/models`, `POST /v1/responses`, `POST /v1/chat/completions`.
 - Preserve the minimal-adapter doctrine; do not add generic protocol translation behavior for its own sake.
 - If a body compatibility pass becomes necessary, isolate it behind tests and document exactly why.
 
