@@ -1,10 +1,8 @@
 # Prompting best practices
 
-These prompting principles are shared by both top-level modes of the skill:
-- built-in `image_gen` tool (default)
-- explicit `scripts/image_gen.py` CLI fallback
+These prompting principles apply to this skill's single execution mode: the local CLI (`scripts/image_gen.py`) talking to `http://127.0.0.1:60001/v1` with model `gpt-image-2.5-flare`.
 
-This file is about prompt structure, specificity, and iteration. Fallback-only execution controls such as `quality`, `input_fidelity`, masks, output format, and output paths live in the fallback docs.
+This file is about prompt structure, specificity, and iteration. Execution controls such as `quality`, masks/markup, `background`, output format, and output paths are CLI flags — see `references/cli.md`.
 
 ## Contents
 - [Structure](#structure)
@@ -16,7 +14,7 @@ This file is about prompt structure, specificity, and iteration. Fallback-only e
 - [Input images and references](#input-images-and-references)
 - [Iterate deliberately](#iterate-deliberately)
 - [Transparent images](#transparent-images)
-- [Fallback-only execution controls](#fallback-only-execution-controls)
+- [CLI execution controls](#cli-execution-controls)
 - [Use-case tips](#use-case-tips)
 - [Where to find copy/paste recipes](#where-to-find-copypaste-recipes)
 
@@ -58,7 +56,7 @@ Do not add:
 - Put literal text in quotes or ALL CAPS and specify typography (font style, size, color, placement).
 - Spell uncommon words letter-by-letter if accuracy matters.
 - For in-image copy, require verbatim rendering and no extra characters.
-- In CLI fallback mode, use `medium` or `high` quality for small text, dense infographics, data-heavy slides, multi-font layouts, legends, axes, and footnotes.
+- In CLI runs, use `medium` or `high` quality for small text, dense infographics, data-heavy slides, multi-font layouts, legends, axes, and footnotes.
 
 ## Input images and references
 - Do not assume that every provided image is an edit target.
@@ -73,16 +71,18 @@ Do not add:
 - Prefer one targeted follow-up at a time over rewriting the whole prompt.
 
 ## Transparent images
-- Ask built-in `image_gen` for a genuinely transparent background and preserve its alpha.
+- Always stay on model `gpt-image-2.5-flare` via the CLI (never built-in tools, never another model).
+- Native `background=transparent` is officially supported on `gpt-image-2.5-flare`: pass `--background transparent --output-format png` (or `webp`) and verify real alpha transparency in the output.
+- Only if the router/upstream rejects `--background transparent`, ignores it, or produces poor alpha: generate on a flat solid key color (e.g. `#00FF00`, avoiding that color in the subject) and convert it to alpha locally with `scripts/remove_chroma_key.py` via `uv run --no-project --script`. See `SKILL.md` for the exact command.
 
-## Fallback-only execution controls
-- `quality`, `input_fidelity`, explicit masks, output format, and output paths are fallback-only execution controls.
-- Do not assume they are built-in `image_gen` tool arguments.
-- If the user explicitly chooses CLI fallback, see `references/cli.md` and `references/image-api.md` for those controls.
-- In CLI fallback mode, `gpt-image-2` is the default. It supports `quality=low|medium|high|auto`; use `low` for fast drafts and thumbnails, and move to `medium`, `high`, or `auto` for final assets.
-- `gpt-image-2` always uses high fidelity for image inputs, so do not set `input_fidelity` with that model.
-- CLI `gpt-image-2` does not support `background=transparent`; ask before using `gpt-image-1.5` unless the user explicitly requested that model.
-- If the user asks for 4K-style output with `gpt-image-2`, use `3840x2160` for landscape or `2160x3840` for portrait.
+## CLI execution controls
+- `quality` (`--quality`), masks (`--mask`) or markup (`--markup`, mutually exclusive with `--mask`), `background` (`--background`), output format (`--output-format`), and output paths (`--out` / `--out-dir`) are CLI flags.
+- Do not write execution controls like `Quality: high` inside prompt text expecting them to set API fields — pass the flag.
+- See `references/cli.md` and `references/image-api.md` for full flag rules and proxy caveats.
+- Model is fixed to `gpt-image-2.5-flare`. Quality accepts `low|medium|high|xhigh|max|auto` (script default `medium`). Use `low` for fast drafts, `medium`/`high` (or `auto`) for most finals, and `xhigh`/`max` sparingly for demanding detail/text.
+- Never pass `--input-fidelity`: it is a legacy control omitted for GPT Image 2 and later (inputs always use high fidelity, and passing it on 2.5 can cause HTTP 400). The script rejects it.
+- On `edit`, use `--mask` (alpha=0 area on a PNG <4MB matching image size) for precise area edits, or `--markup` (transparent PNG overlay with drawn marks on image 1) to show where to edit. Never combine them.
+- For 4K-style output, `3840x2160` and `2160x3840` satisfy size limits, but resolutions above `2560x1440` are officially experimental — prefer standard/2K sizes when maximum reliability matters.
 
 ## Use-case tips
 Generate:

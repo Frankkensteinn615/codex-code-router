@@ -1,33 +1,28 @@
-# Codex network approvals / sandbox notes
+# Local server and network notes
 
-This file is for the fallback CLI mode only. Read it when the user explicitly asks to use `scripts/image_gen.py` / CLI / API / model controls, or after the user explicitly confirms that a transparent-output request should use the `gpt-image-1.5` true-transparency fallback path.
+(Originally `codex-network.md` from the upstream Codex skill; kept under the same filename so links resolve, rewritten for this skill's local server.)
 
-This guidance is intentionally isolated from `SKILL.md` because it can vary by environment and may become stale. Prefer the defaults in your environment when in doubt.
+## Connecting to the local image server
+- Base URL: `http://127.0.0.1:60001/v1` by default (override with `--base-url` or `IMAGEGEN_BASE_URL`). Include `/v1`.
+- This server routes to real upstream image endpoints (GitHub Copilot's `/v1/images/generations` and `/edits`), so live requests produce real images and consume real upstream quota/credits. Do **not** fire test generations just to test connectivity.
+- `--dry-run` on `image_gen.py` never contacts the server; it only prints the payload JSON and target paths.
+- For a read-only connectivity check when troubleshooting, `GET /health` generates nothing:
+  ```bash
+  curl --noproxy 127.0.0.1,localhost -sS -m 5 http://127.0.0.1:60001/health
+  ```
 
-## Why am I asked to approve image generation calls?
-The fallback CLI uses the OpenAI Image API, so it needs outbound network access. In many Codex setups, network access is disabled by default and/or the approval policy requires confirmation before networked commands run.
+## Proxy environment variables — never read them
+- This machine has HTTP proxy variables that embed credentials. Never read, print, grep, or log `http_proxy`/`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY` values.
+- For loopback base URLs (`127.0.0.1`, `localhost`, `::1`), `image_gen.py` passes OpenAI's `DefaultHttpxClient(trust_env=False)` / `DefaultAsyncHttpxClient(trust_env=False)` as `http_client`, so ambient proxy variables never divert localhost requests to a proxy. (Using OpenAI's own client classes also guarantees compatibility with whichever HTTP transport the installed openai SDK version uses.)
+- Non-loopback `--base-url` values omit a custom `http_client` so default SDK behavior (inherited proxy env vars, passed through as-is) applies.
 
-## Important note about approvals vs network
-- `--ask-for-approval never` suppresses approval prompts.
-- It does **not** by itself enable network access.
-- In `workspace-write`, network access still depends on your Codex configuration (for example `[sandbox_workspace_write] network_access = true`).
+## uv dependency fetching vs runtime network
+- `uv run --no-project --script ...` resolves the script's PEP 723 inline dependencies (`openai` and `pillow` for `image_gen.py`; `pillow` for `remove_chroma_key.py`) from uv's cache or, on first use, from the package index.
+- uv inherits proxy environment variables from the process environment automatically — let uv read them itself (pass them through, never print them).
+- Once cached, subsequent runs reuse the isolated per-script environment and can run with `uv run --offline --no-project --script ...` if offline. Both script environments have been pre-warmed on this machine.
 
-## How do I reduce repeated approval prompts?
-If you trust the repo and want fewer prompts, use a configuration or profile that both:
-- enables network for the sandbox mode you plan to use
-- sets an approval policy that matches your risk tolerance
-
-Example `~/.codex/config.toml` pattern:
-
-```toml
-approval_policy = "on-request"
-sandbox_mode = "workspace-write"
-
-[sandbox_workspace_write]
-network_access = true
-```
-
-If you want quieter automation after network is enabled, you can choose a stricter approval policy, but do that intentionally and with care.
-
-## Safety note
-Enabling network and reducing approvals lowers friction, but increases risk if you run untrusted code or work in an untrusted repository.
+## Latency, retries, and upstream errors
+- Live generations can take from several seconds up to a couple of minutes depending on size and quality. Synchronous `generate`/`edit` paths make one SDK call with the OpenAI SDK default timeout.
+- `generate-batch` uses `AsyncOpenAI` with a concurrency semaphore (`--concurrency`, default 5, max 25) and retries transient errors (HTTP 429 rate limits, timeouts, connection resets) up to `--max-attempts` (default 3), honoring `Retry-After` or exponential backoff capped at 60s.
+- `moderation_blocked` errors are not transient and are never retried by the batch retry loop; do not retry them manually with unchanged inputs either.
+- If a live call fails with connection refused, tell the user the server on port 60001 seems unreachable and ask them to verify it is running. Never fall back to built-in image tools.

@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#   "pillow>=10.0",
+# ]
+# ///
 """Remove a solid chroma-key background from an image.
 
-This helper supports the imagegen skill's built-in-first transparent workflow:
-generate an image on a flat key color, then convert that key color to alpha.
+This helper supports the imagegen skill's local chroma-key workflow:
+generate an image on a flat key color, then convert that key color to alpha locally.
 """
 
 from __future__ import annotations
@@ -28,10 +34,9 @@ def _die(message: str, code: int = 1) -> None:
 
 def _dependency_hint(package: str) -> str:
     return (
-        "Activate the repo-selected environment first, then install it with "
-        f"`uv pip install {package}`. If this repo uses a local virtualenv, start with "
-        "`source .venv/bin/activate`; otherwise use this repo's configured shared fallback "
-        "environment."
+        f"Dependency '{package}' is missing. Run this script via uv so its PEP 723 inline "
+        "dependencies are installed into an isolated cached environment automatically: "
+        "`uv run --no-project --script <path-to-remove_chroma_key.py> ...`."
     )
 
 

@@ -1,8 +1,6 @@
 # Sample prompts (copy/paste)
 
-These prompt recipes are shared across both top-level modes of the skill:
-- built-in `image_gen` tool (default)
-- `scripts/image_gen.py` CLI fallback for explicit or user-confirmed CLI/API/model requests
+These prompt recipes are used with this skill's local CLI (`scripts/image_gen.py`) against the local image server (model `gpt-image-2.5-flare`).
 
 Use these as starting points. They are intentionally complete prompt recipes, not the default amount of augmentation to add to every user request.
 
@@ -13,14 +11,15 @@ When adapting a user's prompt:
 
 The labeled lines are prompt scaffolding, not a closed schema. `Asset type` and `Input images` are prompt-only scaffolding; the CLI does not expose them as dedicated flags.
 
-Execution details such as explicit CLI flags, `quality`, `input_fidelity`, masks, output formats, and local output paths depend on mode. Use built-in `image_gen` by default, request transparent backgrounds directly, and preserve the generated alpha; apply CLI-specific controls only when the user chooses or confirms that fallback.
+Execution details such as CLI flags, `quality`, masks/markup, output formats, and local output paths are passed as flags to `scripts/image_gen.py` via `uv run --no-project --script`. Never use built-in `ImageGen` / `image_gen` tools.
 
-CLI model notes:
-- `gpt-image-2` is the fallback CLI default for new workflows.
-- `gpt-image-2` supports `quality` values `low`, `medium`, `high`, and `auto`.
-- For 4K-style `gpt-image-2` output, use `3840x2160` or `2160x3840`.
-- CLI `gpt-image-2` does not support `background=transparent`; ask before using `gpt-image-1.5` unless the user explicitly requested that model.
-- Do not set `input_fidelity` with `gpt-image-2`; image inputs already use high fidelity.
+CLI model notes (model is always `gpt-image-2.5-flare`):
+- Omit `--model` (defaults to `gpt-image-2.5-flare`); any other value is rejected. Never switch models.
+- `--quality` accepts `low`, `medium`, `high`, `xhigh`, `max`, and `auto` (script default `medium`). Use `xhigh`/`max` sparingly.
+- Standard sizes are `1024x1024`, `1536x1024`, `1024x1536`, and `auto`; custom constrained `WIDTHxHEIGHT` also works. Resolutions above `2560x1440` (e.g. 4K) are officially experimental.
+- Native `--background transparent --output-format png` is supported on this model. Keep local chroma-key + `remove_chroma_key.py` as a fallback only if the proxy/upstream rejects or drops transparency.
+- Never pass `--input-fidelity` (legacy; inputs are always high fidelity on GPT Image 2+, and the script rejects it).
+- On `edit`, `--mask` and `--markup` are mutually exclusive; mask alpha=0 marks edit regions, while `--markup` (2.5 feature) overlays drawn transparent-PNG marks on image 1 to guide the model.
 
 For prompting principles (structure, specificity, invariants, iteration), see `references/prompting.md`.
 

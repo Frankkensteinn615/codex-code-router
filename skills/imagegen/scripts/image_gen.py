@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
-"""Fallback CLI for explicit image generation or editing with GPT Image models.
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#   "openai>=2.0",
+#   "pillow>=10.0",
+# ]
+# ///
+"""CLI for image generation and editing against the local image server.
 
-Used only when the user explicitly opts into CLI fallback mode, or when explicit
-transparent output requires the `gpt-image-1.5` fallback path.
-
-Defaults to gpt-image-2 and a structured prompt augmentation workflow.
+Always uses model gpt-image-2.5-flare via the OpenAI-compatible server at
+http://127.0.0.1:60001/v1 (override base URL with --base-url or IMAGEGEN_BASE_URL).
+Run with `uv run --no-project --script ...` using PEP 723 inline dependencies.
 """
+
 
 from __future__ import annotations
 
@@ -22,27 +29,30 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from io import BytesIO
 
-DEFAULT_MODEL = "gpt-image-2"
+DEFAULT_MODEL = "gpt-image-2.5-flare"
+SUPPORTED_MODEL = "gpt-image-2.5-flare"
+DEFAULT_BASE_URL = "http://127.0.0.1:60001/v1"
+DEFAULT_API_KEY = "dummy"
 DEFAULT_SIZE = "auto"
 DEFAULT_QUALITY = "medium"
 DEFAULT_OUTPUT_FORMAT = "png"
 DEFAULT_CONCURRENCY = 5
 DEFAULT_DOWNSCALE_SUFFIX = "-web"
 DEFAULT_OUTPUT_PATH = "output/imagegen/output.png"
-GPT_IMAGE_MODEL_PREFIX = "gpt-image-"
-
-ALLOWED_LEGACY_SIZES = {"1024x1024", "1536x1024", "1024x1536", "auto"}
-ALLOWED_QUALITIES = {"low", "medium", "high", "auto"}
+ALLOWED_QUALITIES = {"low", "medium", "high", "xhigh", "max", "auto"}
 ALLOWED_BACKGROUNDS = {"transparent", "opaque", "auto", None}
 ALLOWED_INPUT_FIDELITIES = {"low", "high", None}
+ALLOWED_MODERATIONS = {"auto", "low"}
+ALLOWED_COMPLEXITIES = {"low", "medium", "high"}
 
-GPT_IMAGE_2_MODEL = "gpt-image-2"
 GPT_IMAGE_2_MIN_PIXELS = 655_360
 GPT_IMAGE_2_MAX_PIXELS = 8_294_400
 GPT_IMAGE_2_MAX_EDGE = 3840
 GPT_IMAGE_2_MAX_RATIO = 3.0
 
 MAX_IMAGE_BYTES = 50 * 1024 * 1024
+MAX_MASK_BYTES = 4 * 1024 * 1024
+MAX_PROMPT_CHARS = 32_000
 MAX_BATCH_JOBS = 500
 
 
@@ -56,24 +66,11 @@ def _warn(message: str) -> None:
 
 
 def _dependency_hint(package: str, *, upgrade: bool = False) -> str:
-    command = f"uv pip install {'-U ' if upgrade else ''}{package}"
     return (
-        "Activate the repo-selected environment first, then install it with "
-        f"`{command}`. If this repo uses a local virtualenv, start with "
-        "`source .venv/bin/activate`; otherwise use this repo's configured shared fallback "
-        "environment. If your project declares dependencies, prefer that project's normal "
-        "`uv sync` flow."
+        f"Dependency '{package}' is missing. Run this script via uv so its PEP 723 inline "
+        "dependencies are installed into an isolated cached environment automatically: "
+        "`uv run --no-project --script <path-to-image_gen.py> ...`."
     )
-
-
-def _ensure_api_key(dry_run: bool) -> None:
-    if os.getenv("OPENAI_API_KEY"):
-        print("OPENAI_API_KEY is set.", file=sys.stderr)
-        return
-    if dry_run:
-        _warn("OPENAI_API_KEY is not set; dry-run only.")
-        return
-    _die("OPENAI_API_KEY is not set. Export it before running.")
 
 
 def _read_prompt(prompt: Optional[str], prompt_file: Optional[str]) -> str:
@@ -118,7 +115,7 @@ def _parse_size(size: str) -> Optional[Tuple[int, int]]:
     return int(match.group(1)), int(match.group(2))
 
 
-def _validate_gpt_image_2_size(size: str) -> None:
+def _validate_flexible_size(size: str) -> None:
     if size == "auto":
         return
 
@@ -132,33 +129,39 @@ def _validate_gpt_image_2_size(size: str) -> None:
     total_pixels = width * height
 
     if max_edge > GPT_IMAGE_2_MAX_EDGE:
-        _die(
-            "gpt-image-2 size maximum edge length must be less than or equal to 3840px."
-        )
+        _die("size maximum edge length must be less than or equal to 3840px.")
     if width % 16 != 0 or height % 16 != 0:
-        _die("gpt-image-2 size width and height must be multiples of 16px.")
+        _die("size width and height must be multiples of 16px.")
     if max_edge / min_edge > GPT_IMAGE_2_MAX_RATIO:
-        _die("gpt-image-2 size long edge to short edge ratio must not exceed 3:1.")
+        _die("size long edge to short edge ratio must not exceed 3:1.")
     if total_pixels < GPT_IMAGE_2_MIN_PIXELS or total_pixels > GPT_IMAGE_2_MAX_PIXELS:
         _die(
-            "gpt-image-2 size total pixels must be at least 655,360 and no more than 8,294,400."
+            "size total pixels must be at least 655,360 and no more than 8,294,400."
         )
 
 
 def _validate_size(size: str, model: str) -> None:
-    if model == GPT_IMAGE_2_MODEL:
-        _validate_gpt_image_2_size(size)
-        return
-
-    if size not in ALLOWED_LEGACY_SIZES:
-        _die(
-            "size must be one of 1024x1024, 1536x1024, 1024x1536, or auto for this GPT Image model."
-        )
+    _validate_flexible_size(size)
 
 
 def _validate_quality(quality: str) -> None:
     if quality not in ALLOWED_QUALITIES:
-        _die("quality must be one of low, medium, high, or auto.")
+        _die("quality must be one of low, medium, high, xhigh, max, or auto.")
+
+
+def _validate_moderation(moderation: Optional[str]) -> None:
+    if moderation is not None and moderation not in ALLOWED_MODERATIONS:
+        _die("moderation must be auto or low.")
+
+
+def _validate_complexity(complexity: Optional[str]) -> None:
+    if complexity is not None and complexity not in ALLOWED_COMPLEXITIES:
+        _die("complexity must be low, medium, or high.")
+
+
+def _validate_prompt_length(prompt: str) -> None:
+    if len(prompt) > MAX_PROMPT_CHARS:
+        _die(f"prompt must be at most {MAX_PROMPT_CHARS} characters (got {len(prompt)}).")
 
 
 def _validate_background(background: Optional[str]) -> None:
@@ -172,34 +175,16 @@ def _validate_input_fidelity(input_fidelity: Optional[str]) -> None:
 
 
 def _validate_model(model: str) -> None:
-    if not model.startswith(GPT_IMAGE_MODEL_PREFIX):
+    if model != SUPPORTED_MODEL:
         _die(
-            "model must be a GPT Image model (for example gpt-image-1.5, gpt-image-1, or gpt-image-1-mini)."
+            f"Only model {SUPPORTED_MODEL!r} is supported on this server (got {model!r}). "
+            "Omit --model to use the default."
         )
 
 
 def _validate_transparency(background: Optional[str], output_format: str) -> None:
     if background == "transparent" and output_format not in {"png", "webp"}:
         _die("transparent background requires output-format png or webp.")
-
-
-def _validate_model_specific_options(
-    *,
-    model: str,
-    background: Optional[str],
-    input_fidelity: Optional[str] = None,
-) -> None:
-    if model != GPT_IMAGE_2_MODEL:
-        return
-    if background == "transparent":
-        _die(
-            "transparent backgrounds are not supported in gpt-image-2, the latest model. "
-            "Use --model gpt-image-1.5 --background transparent --output-format png instead."
-        )
-    if input_fidelity is not None:
-        _die(
-            "input_fidelity is not supported in gpt-image-2 because image inputs always use high fidelity for this model."
-        )
 
 
 def _validate_generate_payload(payload: Dict[str, Any]) -> None:
@@ -214,7 +199,9 @@ def _validate_generate_payload(payload: Dict[str, Any]) -> None:
     _validate_size(size, model)
     _validate_quality(quality)
     _validate_background(background)
-    _validate_model_specific_options(model=model, background=background)
+    _validate_moderation(payload.get("moderation"))
+    _validate_complexity(payload.get("complexity"))
+    _validate_prompt_length(str(payload.get("prompt", "")))
     oc = payload.get("output_compression")
     if oc is not None and not (0 <= int(oc) <= 100):
         _die("output_compression must be between 0 and 100")
@@ -408,31 +395,41 @@ def _decode_write_and_downscale(
         print(f"Wrote {derived}")
 
 
-def _create_client():
-    try:
-        from openai import OpenAI
-    except ImportError:
-        _die(
-            f"openai SDK not installed in the active environment. {_dependency_hint('openai')}"
-        )
-    return OpenAI()
+def _is_loopback_url(base_url: str) -> bool:
+    from urllib.parse import urlparse
+
+    host = (urlparse(base_url).hostname or "").lower()
+    return host in {"127.0.0.1", "localhost", "::1"}
 
 
-def _create_async_client():
+def _create_client(base_url: str):
     try:
-        from openai import AsyncOpenAI
+        from openai import DefaultHttpxClient, OpenAI
     except ImportError:
-        try:
-            import openai as _openai  # noqa: F401
-        except ImportError:
-            _die(
-                f"openai SDK not installed in the active environment. {_dependency_hint('openai')}"
-            )
-        _die(
-            "AsyncOpenAI not available in this openai SDK version. "
-            f"{_dependency_hint('openai', upgrade=True)}"
-        )
-    return AsyncOpenAI()
+        _die(f"openai SDK not installed. {_dependency_hint('openai')}")
+    kwargs: Dict[str, Any] = {
+        "base_url": base_url,
+        # The local server ignores the key value; a non-empty dummy satisfies the SDK.
+        "api_key": os.environ.get("IMAGEGEN_API_KEY") or DEFAULT_API_KEY,
+    }
+    if _is_loopback_url(base_url):
+        # Never route loopback traffic through ambient HTTP(S) proxy variables.
+        kwargs["http_client"] = DefaultHttpxClient(trust_env=False)
+    return OpenAI(**kwargs)
+
+
+def _create_async_client(base_url: str):
+    try:
+        from openai import AsyncOpenAI, DefaultAsyncHttpxClient
+    except ImportError:
+        _die(f"openai SDK not installed. {_dependency_hint('openai')}")
+    kwargs: Dict[str, Any] = {
+        "base_url": base_url,
+        "api_key": os.environ.get("IMAGEGEN_API_KEY") or DEFAULT_API_KEY,
+    }
+    if _is_loopback_url(base_url):
+        kwargs["http_client"] = DefaultAsyncHttpxClient(trust_env=False)
+    return AsyncOpenAI(**kwargs)
 
 
 def _slugify(value: str) -> str:
@@ -595,6 +592,7 @@ async def _run_generate_batch(args: argparse.Namespace) -> int:
         "output_format": args.output_format,
         "output_compression": args.output_compression,
         "moderation": args.moderation,
+        "complexity": args.complexity,
     }
 
     if args.dry_run:
@@ -640,6 +638,7 @@ async def _run_generate_batch(args: argparse.Namespace) -> int:
                 ]
             _print_request(
                 {
+                    "base_url": args.base_url,
                     "endpoint": "/v1/images/generations",
                     "job": i,
                     "outputs": [str(p) for p in outputs],
@@ -649,7 +648,7 @@ async def _run_generate_batch(args: argparse.Namespace) -> int:
             )
         return 0
 
-    client = _create_async_client()
+    client = _create_async_client(args.base_url)
     sem = asyncio.Semaphore(args.concurrency)
 
     any_failed = False
@@ -745,12 +744,16 @@ def _generate(args: argparse.Namespace) -> None:
         "output_format": args.output_format,
         "output_compression": args.output_compression,
         "moderation": args.moderation,
+        "complexity": args.complexity,
     }
     payload = {k: v for k, v in payload.items() if v is not None}
 
     output_format = _normalize_output_format(args.output_format)
     _validate_transparency(args.background, output_format)
     payload["output_format"] = output_format
+    _validate_generate_payload(payload)
+    if args.output_compression is not None and output_format == "png":
+        _warn("output_compression only applies to jpeg or webp output formats.")
     output_paths = _build_output_paths(args.out, output_format, args.n, args.out_dir)
     downscaled = None
     if args.downscale_max_dim is not None:
@@ -761,6 +764,7 @@ def _generate(args: argparse.Namespace) -> None:
     if args.dry_run:
         _print_request(
             {
+                "base_url": args.base_url,
                 "endpoint": "/v1/images/generations",
                 "outputs": [str(p) for p in output_paths],
                 "outputs_downscaled": downscaled,
@@ -774,7 +778,7 @@ def _generate(args: argparse.Namespace) -> None:
         file=sys.stderr,
     )
     started = time.time()
-    client = _create_client()
+    client = _create_client(args.base_url)
     result = client.images.generate(**payload)
     elapsed = time.time() - started
     print(f"Generation completed in {elapsed:.1f}s.", file=sys.stderr)
@@ -794,15 +798,19 @@ def _edit(args: argparse.Namespace) -> None:
     prompt = _read_prompt(args.prompt, args.prompt_file)
     prompt = _augment_prompt(args, prompt)
 
+    if args.mask and args.markup:
+        _die("Cannot combine --mask with --markup; they are mutually exclusive.")
+
     image_paths = _check_image_paths(args.image)
+    if len(image_paths) > 16:
+        _die("edit supports at most 16 input images.")
+
     mask_path = Path(args.mask) if args.mask else None
+    markup_path = Path(args.markup) if args.markup else None
     if mask_path:
-        if not mask_path.exists():
-            _die(f"Mask file not found: {mask_path}")
-        if mask_path.suffix.lower() != ".png":
-            _warn(f"Mask should be a PNG with an alpha channel: {mask_path}")
-        if mask_path.stat().st_size > MAX_IMAGE_BYTES:
-            _warn(f"Mask exceeds 50MB limit: {mask_path}")
+        _check_overlay_file(mask_path, image_paths[0], kind="Mask", max_bytes=MAX_MASK_BYTES, require_alpha=True)
+    if markup_path:
+        _check_overlay_file(markup_path, image_paths[0], kind="Markup", max_bytes=None, require_alpha=True, require_transparent=True)
 
     payload = {
         "model": args.model,
@@ -815,6 +823,7 @@ def _edit(args: argparse.Namespace) -> None:
         "output_compression": args.output_compression,
         "input_fidelity": args.input_fidelity,
         "moderation": args.moderation,
+        "complexity": args.complexity,
     }
     payload = {k: v for k, v in payload.items() if v is not None}
 
@@ -822,6 +831,11 @@ def _edit(args: argparse.Namespace) -> None:
     _validate_transparency(args.background, output_format)
     payload["output_format"] = output_format
     _validate_input_fidelity(args.input_fidelity)
+    _validate_moderation(args.moderation)
+    _validate_complexity(args.complexity)
+    _validate_prompt_length(prompt)
+    if args.input_fidelity is not None:
+        _die("input_fidelity is a legacy parameter that must be omitted for gpt-image-2.5-flare (input images always use high fidelity). Remove --input-fidelity.")
     output_paths = _build_output_paths(args.out, output_format, args.n, args.out_dir)
     downscaled = None
     if args.downscale_max_dim is not None:
@@ -834,8 +848,11 @@ def _edit(args: argparse.Namespace) -> None:
         payload_preview["image"] = [str(p) for p in image_paths]
         if mask_path:
             payload_preview["mask"] = str(mask_path)
+        if markup_path:
+            payload_preview["markup"] = str(markup_path)
         _print_request(
             {
+                "base_url": args.base_url,
                 "endpoint": "/v1/images/edits",
                 "outputs": [str(p) for p in output_paths],
                 "outputs_downscaled": downscaled,
@@ -849,13 +866,19 @@ def _edit(args: argparse.Namespace) -> None:
         file=sys.stderr,
     )
     started = time.time()
-    client = _create_client()
+    client = _create_client(args.base_url)
 
-    with _open_files(image_paths) as image_files, _open_mask(mask_path) as mask_file:
+    with (
+        _open_files(image_paths) as image_files,
+        _open_mask(mask_path) as mask_file,
+        _open_mask(markup_path) as markup_file,
+    ):
         request = dict(payload)
         request["image"] = image_files if len(image_files) > 1 else image_files[0]
         if mask_file is not None:
             request["mask"] = mask_file
+        if markup_file is not None:
+            request["markup"] = markup_file
         result = client.images.edit(**request)
 
     elapsed = time.time() - started
@@ -869,6 +892,40 @@ def _edit(args: argparse.Namespace) -> None:
         downscale_suffix=args.downscale_suffix,
         output_format=output_format,
     )
+
+
+def _check_overlay_file(
+    path: Path,
+    first_image: Path,
+    *,
+    kind: str,
+    max_bytes: Optional[int],
+    require_alpha: bool,
+    require_transparent: bool = False,
+) -> None:
+    if not path.exists():
+        _die(f"{kind} file not found: {path}")
+    if path.suffix.lower() != ".png":
+        _warn(f"{kind} must be a PNG file with an alpha channel: {path}")
+    if max_bytes is not None and path.stat().st_size >= max_bytes:
+        _warn(f"{kind} must be under {max_bytes // (1024 * 1024)}MB (file is {path.stat().st_size / (1024 * 1024):.2f}MB): {path}")
+    try:
+        from PIL import Image
+
+        with Image.open(first_image) as base_img, Image.open(path) as overlay:
+            base_img.load()
+            overlay.load()
+            base_size = base_img.size
+            if overlay.size != base_size:
+                _warn(f"{kind} dimensions {overlay.size} do not match first input image {base_size}.")
+            if require_alpha and "A" not in overlay.getbands():
+                _warn(f"{kind} has no alpha channel; transparent pixels are needed.")
+            elif require_transparent and "A" in overlay.getbands():
+                alpha_min, _ = overlay.getchannel("A").getextrema()
+                if alpha_min == 255:
+                    _warn(f"{kind} has no fully transparent pixels.")
+    except Exception as exc:
+        _warn(f"Could not preflight-check {kind.lower()} dimensions/alpha ({exc.__class__.__name__}); server will validate.")
 
 
 def _open_files(paths: List[Path]):
@@ -927,6 +984,11 @@ class _FileBundle:
 
 def _add_shared_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument(
+        "--base-url",
+        default=os.environ.get("IMAGEGEN_BASE_URL") or DEFAULT_BASE_URL,
+        help=f"OpenAI-compatible base URL (default: {DEFAULT_BASE_URL})",
+    )
     parser.add_argument("--prompt")
     parser.add_argument("--prompt-file")
     parser.add_argument("--n", type=int, default=1)
@@ -936,6 +998,7 @@ def _add_shared_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--output-format")
     parser.add_argument("--output-compression", type=int)
     parser.add_argument("--moderation")
+    parser.add_argument("--complexity", choices=["low", "medium", "high"], default=None)
     parser.add_argument("--out", default=DEFAULT_OUTPUT_PATH)
     parser.add_argument("--out-dir")
     parser.add_argument("--force", action="store_true")
@@ -964,7 +1027,7 @@ def _add_shared_args(parser: argparse.ArgumentParser) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Fallback CLI for explicit image generation or editing via GPT Image models"
+        description="Local image generation and editing CLI (model gpt-image-2.5-flare via local server)"
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -989,6 +1052,7 @@ def main() -> int:
     _add_shared_args(edit_parser)
     edit_parser.add_argument("--image", action="append", required=True)
     edit_parser.add_argument("--mask")
+    edit_parser.add_argument("--markup")
     edit_parser.add_argument("--input-fidelity")
     edit_parser.set_defaults(func=_edit)
 
@@ -1015,13 +1079,10 @@ def main() -> int:
     _validate_size(args.size, args.model)
     _validate_quality(args.quality)
     _validate_background(args.background)
-    _validate_model_specific_options(
-        model=args.model,
-        background=args.background,
-        input_fidelity=getattr(args, "input_fidelity", None),
-    )
-    _ensure_api_key(args.dry_run)
-
+    _validate_moderation(args.moderation)
+    _validate_complexity(args.complexity)
+    if getattr(args, "input_fidelity", None) is not None:
+        _die("input_fidelity is a legacy parameter that must be omitted for gpt-image-2.5-flare (input images always use high fidelity). Remove --input-fidelity.")
     args.func(args)
     return 0
 
