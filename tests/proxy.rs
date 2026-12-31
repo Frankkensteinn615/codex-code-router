@@ -57,11 +57,15 @@ async fn spawn_router(router: Router) -> TestServer {
 
 fn test_config(models_url: String, responses_url: String) -> AppConfig {
     let upstream_chat_completions_url = responses_url.replace("/responses", "/chat/completions");
+    let upstream_image_generations_url = responses_url.replace("/responses", "/images/generations");
+    let upstream_image_edits_url = responses_url.replace("/responses", "/images/edits");
     AppConfig {
         host: "127.0.0.1".to_owned(),
         port: 0,
         upstream_responses_url: responses_url,
         upstream_chat_completions_url,
+        upstream_image_generations_url,
+        upstream_image_edits_url,
         upstream_models_url: models_url,
         request_timeout: Duration::from_secs(30),
         request_body_limit_bytes: DEFAULT_REQUEST_BODY_LIMIT_BYTES,
@@ -402,6 +406,144 @@ async fn chat_completions_proxy_streams_gemini_sse_bytes_and_body_unchanged() {
     assert_eq!(headers.get("x-initiator").unwrap(), "agent");
     assert_eq!(headers.get("accept").unwrap(), "text/event-stream");
     assert_eq!(headers.get("content-type").unwrap(), "application/json");
+}
+
+#[tokio::test]
+async fn images_generations_proxies_json_body_and_response_unchanged() {
+    let recorded = Arc::new(Mutex::new(Vec::<RecordedRequest>::new()));
+    let upstream_body =
+        r#"{"created":1700000000,"data":[{"b64_json":"iVBORw0KGgo="}],"output_format":"png"}"#;
+
+    let mock = spawn_router({
+        let recorded = recorded.clone();
+        Router::new().route(
+            "/images/generations",
+            post(move |headers: HeaderMap, body: Bytes| {
+                let recorded = recorded.clone();
+                async move {
+                    recorded.lock().unwrap().push(RecordedRequest {
+                        headers,
+                        body: body.to_vec(),
+                    });
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", "application/json")
+                        .body(Body::from(upstream_body))
+                        .unwrap()
+                }
+            }),
+        )
+    })
+    .await;
+
+    let mut config = test_config(mock.url("/models"), mock.url("/responses"));
+    config.upstream_image_generations_url = mock.url("/images/generations");
+    let server = spawn_app(config).await;
+    let request_body =
+        br#"{"model":"gpt-image-2.5-flare","prompt":"a tiny red dot","size":"1024x1024","quality":"low"}"#;
+
+    let response = reqwest::Client::new()
+        .post(server.url("/v1/images/generations"))
+        .header("content-type", "application/json")
+        .header("accept", "application/json")
+        .body(request_body.to_vec())
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let body = response.bytes().await.unwrap();
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(content_type.starts_with("application/json"));
+    assert_eq!(body.as_ref(), upstream_body.as_bytes());
+
+    let requests = recorded.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].body, request_body);
+    let headers = &requests[0].headers;
+    assert_eq!(
+        headers.get("authorization").unwrap(),
+        "Bearer service-owned-token"
+    );
+    assert_eq!(headers.get("content-type").unwrap(), "application/json");
+    assert_eq!(headers.get("accept").unwrap(), "application/json");
+}
+
+#[tokio::test]
+async fn images_edits_proxies_multipart_bytes_and_boundary_unchanged() {
+    let recorded = Arc::new(Mutex::new(Vec::<RecordedRequest>::new()));
+
+    let mock = spawn_router({
+        let recorded = recorded.clone();
+        Router::new().route(
+            "/images/edits",
+            post(move |headers: HeaderMap, body: Bytes| {
+                let recorded = recorded.clone();
+                async move {
+                    recorded.lock().unwrap().push(RecordedRequest {
+                        headers,
+                        body: body.to_vec(),
+                    });
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            r#"{"created":1700000001,"data":[{"b64_json":"AAA="}]}"#,
+                        ))
+                        .unwrap()
+                }
+            }),
+        )
+    })
+    .await;
+
+    let mut config = test_config(mock.url("/models"), mock.url("/responses"));
+    config.upstream_image_edits_url = mock.url("/images/edits");
+    let server = spawn_app(config).await;
+
+    let boundary = "----ccrx-test-boundary";
+    let content_type = format!("multipart/form-data; boundary={boundary}");
+    let mut request_body = Vec::new();
+    for (name, value) in [("model", "gpt-image-2.5-flare"), ("prompt", "make it blue")] {
+        request_body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+                .as_bytes(),
+        );
+    }
+    request_body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    request_body.extend_from_slice(b"\x89PNG\r\n\x1a\n\x00\xff\xfe\x80binary-bytes");
+    request_body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let response = reqwest::Client::new()
+        .post(server.url("/v1/images/edits"))
+        .header("content-type", &content_type)
+        .body(request_body.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let requests = recorded.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].body, request_body);
+    let headers = &requests[0].headers;
+    assert_eq!(headers.get("content-type").unwrap(), content_type.as_str());
+    assert_eq!(
+        headers.get("authorization").unwrap(),
+        "Bearer service-owned-token"
+    );
 }
 
 #[tokio::test]

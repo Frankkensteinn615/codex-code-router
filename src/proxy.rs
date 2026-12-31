@@ -64,6 +64,8 @@ pub fn app(state: AppState) -> Router {
         .route("/v1/models", get(models))
         .route("/v1/responses", post(responses))
         .route("/v1/chat/completions", post(chat_completions))
+        .route("/v1/images/generations", post(image_generations))
+        .route("/v1/images/edits", post(image_edits))
         .fallback(not_found)
         .layer(request_body_limit_layer(request_body_limit_bytes))
         .with_state(state)
@@ -146,6 +148,8 @@ async fn health(State(state): State<AppState>) -> Response {
             "service": "codex-code-router",
             "upstreamResponsesUrl": &state.config.upstream_responses_url,
             "upstreamChatCompletionsUrl": &state.config.upstream_chat_completions_url,
+            "upstreamImageGenerationsUrl": &state.config.upstream_image_generations_url,
+            "upstreamImageEditsUrl": &state.config.upstream_image_edits_url,
             "upstreamModelsUrl": &state.config.upstream_models_url,
         }),
     )
@@ -194,12 +198,42 @@ async fn chat_completions(
     .await
 }
 
+async fn image_generations(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    forward(
+        state,
+        Method::POST,
+        Target::ImageGenerations,
+        headers,
+        Some(body),
+        "application/json",
+        true,
+    )
+    .await
+}
+
+async fn image_edits(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    forward(
+        state,
+        Method::POST,
+        Target::ImageEdits,
+        headers,
+        Some(body),
+        "application/json",
+        true,
+    )
+    .await
+}
+
 async fn not_found() -> Response {
     json_response(
         StatusCode::NOT_FOUND,
         json!({
             "error": "not_found",
-            "message": "Supported endpoints: GET /health, GET /v1/models, POST /v1/responses, POST /v1/chat/completions."
+            "message": "Supported endpoints: GET /health, GET /v1/models, POST /v1/responses, POST /v1/chat/completions, POST /v1/images/generations, POST /v1/images/edits."
         }),
     )
 }
@@ -1045,6 +1079,8 @@ enum Target {
     Models,
     Responses,
     ChatCompletions,
+    ImageGenerations,
+    ImageEdits,
 }
 
 impl Target {
@@ -1053,6 +1089,8 @@ impl Target {
             Self::Models => "Models",
             Self::Responses => "Responses",
             Self::ChatCompletions => "ChatCompletions",
+            Self::ImageGenerations => "ImageGenerations",
+            Self::ImageEdits => "ImageEdits",
         }
     }
 
@@ -1061,6 +1099,8 @@ impl Target {
             Self::Models => &config.upstream_models_url,
             Self::Responses => &config.upstream_responses_url,
             Self::ChatCompletions => &config.upstream_chat_completions_url,
+            Self::ImageGenerations => &config.upstream_image_generations_url,
+            Self::ImageEdits => &config.upstream_image_edits_url,
         }
     }
 }

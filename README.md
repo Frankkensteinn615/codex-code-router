@@ -1,8 +1,8 @@
 # codex-code-router
 
-`codex-code-router` is a small local service that lets Codex use GitHub Copilot as a Responses API provider. It also relays raw Chat Completions requests for Copilot models that only support `/chat/completions`, such as the Gemini family (`gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`, and `gemini-helium`).
+`codex-code-router` is a small local service that lets Codex use GitHub Copilot as a Responses API provider. It also relays raw Chat Completions requests for Copilot models that only support `/chat/completions` (such as the Gemini family: `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`, and `gemini-helium`) and raw Images API requests (`/v1/images/generations` and `/v1/images/edits`) for Copilot image models such as `gpt-image-2.5-flare`.
 
-It runs on your machine, listens on `127.0.0.1:60001` by default, handles GitHub Copilot authentication, and forwards Responses API and Chat Completions traffic to GitHub Copilot with the provider headers Copilot expects.
+It runs on your machine, listens on `127.0.0.1:60001` by default, handles GitHub Copilot authentication, and forwards Responses API, Chat Completions, and Images API traffic to GitHub Copilot with the provider headers Copilot expects.
 
 ## Table of contents
 
@@ -15,6 +15,7 @@ It runs on your machine, listens on `127.0.0.1:60001` by default, handles GitHub
 - [Run the local service](#run-the-local-service)
 - [Configure Codex](#configure-codex)
 - [Chat Completions relay for Gemini models](#chat-completions-relay-for-gemini-models)
+- [Images passthrough](#images-passthrough)
 - [Authentication](#authentication)
 - [Configuration reference](#configuration-reference)
 - [Logs and diagnostics](#logs-and-diagnostics)
@@ -25,13 +26,14 @@ It runs on your machine, listens on `127.0.0.1:60001` by default, handles GitHub
 
 - A local OpenAI-compatible Responses endpoint for Codex: `http://127.0.0.1:60001/v1`.
 - A raw Chat Completions relay for Copilot models that only support `/chat/completions` (for example `gemini-4-neon`): `http://127.0.0.1:60001/v1/chat/completions`.
+- Raw Images API passthroughs for Copilot image models (for example `gpt-image-2.5-flare`): `http://127.0.0.1:60001/v1/images/generations` and `http://127.0.0.1:60001/v1/images/edits`.
 - GitHub Copilot device login from the command line.
 - Automatic refresh for saved Copilot tokens.
 - Background service commands for starting, stopping, restarting, and checking status.
 - Safe metadata logs for troubleshooting, without printing bearer tokens or request bodies.
 - HTTP `429` rate-limit retries based on provider status and headers.
 
-The adapter is intentionally narrow: it supports Codex-style Responses API traffic plus a raw Chat Completions passthrough for Copilot models that only expose that endpoint. It does not translate between protocols (no Responses-to-Chat bridge, Anthropic Messages surface, or Gemini `generateContent` surface), provide a Docker workflow, or offer broad multi-provider routing. Compared with a general gateway like LiteLLM, it skips protocol normalization and request/response transformation: it just handles Copilot auth, headers, endpoint mapping, token refresh, and HTTP `429` retries while leaving request bodies and response streams as unchanged as possible.
+The adapter is intentionally narrow: it supports Codex-style Responses API traffic plus raw passthroughs for Chat Completions and Images endpoints. It does not translate between protocols (no Responses-to-Chat bridge, Anthropic Messages surface, or Gemini `generateContent` surface), provide a Docker workflow, or offer broad multi-provider routing. Compared with a general gateway like LiteLLM, it skips protocol normalization and request/response transformation: it just handles Copilot auth, headers, endpoint mapping, token refresh, and HTTP `429` retries while leaving request bodies and response streams as unchanged as possible.
 
 ## Requirements
 
@@ -229,6 +231,23 @@ curl http://127.0.0.1:60001/v1/chat/completions \
 
 Codex itself still uses `/v1/responses`. This endpoint is for Chat Completions clients such as scripts, SDKs, or other tools. The adapter does not translate Codex Responses requests into Chat Completions, and it does not expose a Gemini `generateContent` endpoint.
 
+## Images passthrough
+
+`GET /v1/models` lists Copilot's image models with `capabilities.type: "image"` and `supported_endpoints` containing `"/v1/images/generations"` and `"/v1/images/edits"` (for example `gpt-image-2.5-flare`). The adapter relays both local endpoints body-for-body to `https://api.githubcopilot.com/v1/images/generations` and `https://api.githubcopilot.com/v1/images/edits`, preserving `Content-Type` (including `multipart/form-data` boundaries) and using the same Copilot auth, headers, HTTP `401` token refresh, and HTTP `429` retry behavior as `/v1/responses`.
+
+```sh
+curl http://127.0.0.1:60001/v1/images/generations \
+  -H "content-type: application/json" \
+  -d '{"model":"gpt-image-2.5-flare","prompt":"A red circle on a white background","size":"1024x1024","quality":"low"}'
+
+curl http://127.0.0.1:60001/v1/images/edits \
+  -F "model=gpt-image-2.5-flare" \
+  -F "prompt=Make the background blue" \
+  -F "image=@input.png"
+```
+
+Because Copilot auth and provider headers are injected locally, OpenAI-compatible Images SDK clients can point at `http://127.0.0.1:60001/v1` with any placeholder API key. Requests and responses are not translated or reshaped; the client is responsible for sending an OpenAI Images-compatible request body and handling the returned response or SSE stream. Image generation is subject to Copilot billing/quota and plan restrictions.
+
 ## Authentication
 
 The recommended setup is service-owned auth: `ccrx start` reads and refreshes `~/.copilot-tokens.json`, and Codex only talks to the local endpoint.
@@ -280,6 +299,8 @@ Most users only need the Codex provider block and `ccrx login`. The settings bel
 | `PORT` | `60001` | Local bind port. |
 | `COPILOT_RESPONSES_URL` | `https://api.githubcopilot.com/responses` | Upstream Responses endpoint. |
 | `COPILOT_CHAT_COMPLETIONS_URL` | `https://api.githubcopilot.com/chat/completions` | Upstream Chat Completions endpoint used by the Gemini-model relay. |
+| `COPILOT_IMAGE_GENERATIONS_URL` | `https://api.githubcopilot.com/v1/images/generations` | Upstream Images generations endpoint used by the image passthrough. |
+| `COPILOT_IMAGE_EDITS_URL` | `https://api.githubcopilot.com/v1/images/edits` | Upstream Images edits endpoint used by the image passthrough. |
 | `COPILOT_MODELS_URL` | `https://api.githubcopilot.com/models` | Upstream models endpoint. |
 | `COPILOT_BEARER_TOKEN` | unset | Service-owned Copilot bearer token. If set, it takes precedence over token-file auth. |
 | `COPILOT_TOKEN_FILE` | `~/.copilot-tokens.json` | Token file used by service-owned auth. |
@@ -408,4 +429,4 @@ cargo clippy --all-targets -- -D warnings
 cargo build --release
 ```
 
-The test suite covers header injection, redaction, token loading and refresh, device login, `/health`, `/v1/models`, `/v1/responses`, `/v1/chat/completions`, HTTP `429` retry behavior, reactive HTTP `401` token refresh, diagnostics, unsupported routes, and the strict `print-token` stdout contract.
+The test suite covers header injection, redaction, token loading and refresh, device login, `/health`, `/v1/models`, `/v1/responses`, `/v1/chat/completions`, `/v1/images/generations`, `/v1/images/edits`, HTTP `429` retry behavior, reactive HTTP `401` token refresh, diagnostics, unsupported routes, and the strict `print-token` stdout contract.

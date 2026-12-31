@@ -8,6 +8,9 @@ pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 60001;
 pub const DEFAULT_RESPONSES_URL: &str = "https://api.githubcopilot.com/responses";
 pub const DEFAULT_CHAT_COMPLETIONS_URL: &str = "https://api.githubcopilot.com/chat/completions";
+pub const DEFAULT_IMAGE_GENERATIONS_URL: &str =
+    "https://api.githubcopilot.com/v1/images/generations";
+pub const DEFAULT_IMAGE_EDITS_URL: &str = "https://api.githubcopilot.com/v1/images/edits";
 pub const DEFAULT_MODELS_URL: &str = "https://api.githubcopilot.com/models";
 pub const DEFAULT_COPILOT_TOKEN_URL: &str = "https://api.github.com/copilot_internal/v2/token";
 pub const DEFAULT_GITHUB_DEVICE_CODE_URL: &str = "https://github.com/login/device/code";
@@ -55,6 +58,8 @@ pub struct AppConfig {
     pub port: u16,
     pub upstream_responses_url: String,
     pub upstream_chat_completions_url: String,
+    pub upstream_image_generations_url: String,
+    pub upstream_image_edits_url: String,
     pub upstream_models_url: String,
     pub request_timeout: Duration,
     pub request_body_limit_bytes: Option<usize>,
@@ -105,6 +110,8 @@ pub struct AppConfigSummary {
     pub endpoint: String,
     pub upstream_responses_url: String,
     pub upstream_chat_completions_url: String,
+    pub upstream_image_generations_url: String,
+    pub upstream_image_edits_url: String,
     pub upstream_models_url: String,
     pub request_timeout_ms: u128,
     pub request_body_limit_bytes: Option<usize>,
@@ -144,6 +151,14 @@ impl AppConfig {
             upstream_chat_completions_url: read_string(
                 "COPILOT_CHAT_COMPLETIONS_URL",
                 DEFAULT_CHAT_COMPLETIONS_URL,
+            ),
+            upstream_image_generations_url: read_string(
+                "COPILOT_IMAGE_GENERATIONS_URL",
+                DEFAULT_IMAGE_GENERATIONS_URL,
+            ),
+            upstream_image_edits_url: read_string(
+                "COPILOT_IMAGE_EDITS_URL",
+                DEFAULT_IMAGE_EDITS_URL,
             ),
             upstream_models_url: read_string("COPILOT_MODELS_URL", DEFAULT_MODELS_URL),
             request_timeout: read_duration_ms("REQUEST_TIMEOUT_MS", 300_000),
@@ -204,6 +219,8 @@ impl AppConfig {
             endpoint: format!("http://{}:{}", self.host, self.port),
             upstream_responses_url: redact_url(&self.upstream_responses_url),
             upstream_chat_completions_url: redact_url(&self.upstream_chat_completions_url),
+            upstream_image_generations_url: redact_url(&self.upstream_image_generations_url),
+            upstream_image_edits_url: redact_url(&self.upstream_image_edits_url),
             upstream_models_url: redact_url(&self.upstream_models_url),
             request_timeout_ms: self.request_timeout.as_millis(),
             request_body_limit_bytes: self.request_body_limit_bytes,
@@ -426,6 +443,10 @@ mod tests {
             upstream_responses_url: "https://api.example.test/responses?token=secret".to_owned(),
             upstream_chat_completions_url: "https://api.example.test/chat/completions?secret=value"
                 .to_owned(),
+            upstream_image_generations_url:
+                "https://api.example.test/v1/images/generations?secret=value".to_owned(),
+            upstream_image_edits_url: "https://api.example.test/v1/images/edits?secret=value"
+                .to_owned(),
             upstream_models_url: "https://api.example.test/models?secret=value".to_owned(),
             request_timeout: Duration::from_secs(30),
             request_body_limit_bytes: DEFAULT_REQUEST_BODY_LIMIT_BYTES,
@@ -463,6 +484,8 @@ mod tests {
 
         assert!(summary.contains("https://api.example.test/responses"));
         assert!(summary.contains("https://api.example.test/chat/completions"));
+        assert!(summary.contains("https://api.example.test/v1/images/generations"));
+        assert!(summary.contains("https://api.example.test/v1/images/edits"));
         assert!(summary.contains("https://api.example.test/models"));
         assert!(!summary.contains("secret-token"));
         assert!(!summary.contains("token=secret"));
